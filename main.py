@@ -10,8 +10,8 @@ from src.document_loader.loader import DocumentLoader
 from src.embedding.embedder import Embedder
 from src.storage.chroma_store import ChromaStore
 from src.reranker.reranker import Reranker
-from src.generator.generator import Generator
-from src.vision_analyzer import VisionAnalyzer
+from src.generator.generator_multikey import GeneratorMultiKey
+from src.vision_analyzer.vision_analyzer_multikey import VisionAnalyzerMultiKey
 from config.config import RAW_DATA_DIR, GENERATOR_CONFIG, MODELS, ACTIVE_MODELS, PROMPT_CONFIG,LOGS_DIR
 # from src.document_loader.pdf2md import batch_pdf_to_markdown
 # from src.document_loader.md_loader_optimized import MarkdownChunkLoader
@@ -29,13 +29,13 @@ class RAGSystem:
     """RAG系统主类"""
     
     # def __init__(self, dual_retrieval: bool = True):
-    def __init__(self):
+    def __init__(self, auto_load_kb: bool = True):
         self.document_loader = DocumentLoader()
         self.embedder = Embedder()
         self.chroma_store = ChromaStore()
         self.reranker = Reranker()
-        self.generator = Generator()
-        self.vision_analyzer = VisionAnalyzer()  # 使用独立的视觉分析模块
+        self.generator = GeneratorMultiKey()  # 使用多密钥生成器
+        self.vision_analyzer = VisionAnalyzerMultiKey()  # 使用多密钥视觉分析模块
     
         # 初始化模型客户端
         self.vision_clients = {}
@@ -44,7 +44,40 @@ class RAGSystem:
         # 初始化语言模型客户端
         self._init_language_clients()
         
+        # 自动加载知识库（与 api.py 保持一致）
+        if auto_load_kb:
+            print("📊 正在加载知识库到 ChromaDB...")
+            self._load_knowledge_base()
+        else:
+            print("📊 ChromaDB 已初始化（未加载知识库）")
+        
 
+    
+    def _load_knowledge_base(self):
+        """加载知识库快照到ChromaDB（与 api.py 保持一致）"""
+        import os
+        import json
+        
+        snapshot_path = os.path.join("output", "embedded_chunks.json")
+        if os.path.exists(snapshot_path):
+            try:
+                print(f"  检测到知识库快照文件: {snapshot_path}")
+                with open(snapshot_path, "r", encoding="utf-8") as f:
+                    embedded_chunks = json.load(f)
+                
+                print(f"  正在加载 {len(embedded_chunks)} 个文档到 ChromaDB...")
+                success = self.chroma_store.add_documents(embedded_chunks)
+                if success:
+                    print(f"  ✅ 知识库加载成功！")
+                else:
+                    print("  ❌ 知识库加载失败")
+            except Exception as e:
+                print(f"  ❌ 加载知识库时出错: {e}")
+                import traceback
+                traceback.print_exc()
+        else:
+            print(f"  ⚠️ 未找到知识库快照文件: {snapshot_path}")
+            print(f"  请先运行 main.py 构建知识库")
     
     def _init_language_clients(self):
         """初始化语言模型客户端"""
@@ -184,8 +217,6 @@ class RAGSystem:
             print("使用文本检索...")
             vl_vector = self.embedder.embed_text(visual_text)
             documents = self.chroma_store.search(visual_text, vl_vector)
-
-            print(f"找到相关知识库内容: ",documents)
                 
             if not documents:
                 print("未找到相关的知识库内容")
@@ -365,13 +396,14 @@ class RAGSystem:
             result["answer"] = answer
             return result
 
-    def complete_answer(self, query: str, img_input: str, visual_analysis: str) -> dict:
+    def complete_answer(self, query: str, img_input: str, visual_analysis: str, vision_model_used: str = None) -> dict:
         """基于已有的视觉分析结果，生成最终答案
         
         Args:
             query: 用户原始问题
             img_input: 图片输入（URL或base64）
             visual_analysis: 已经生成好的视觉分析结果
+            vision_model_used: 视觉分析使用的模型名称（可选）
             
         Returns:
             {
@@ -395,7 +427,7 @@ class RAGSystem:
             visual_text = visual_text.replace("specific_problem", "具体问题")
             visual_text = visual_text.replace("detailed_description", "详细描述")
         else:
-            # 如果不是dict，直接使用字符串形式
+        #     # 如果不是dict，直接使用字符串形式
             visual_text = str(visual_analysis) if visual_analysis else ""
         
         result = {
@@ -403,19 +435,53 @@ class RAGSystem:
             "answer": None,
             "status": "processing",
             "models_used": {
-                "vision": None,
+                "vision": vision_model_used,  # 使用传入的视觉模型名称
                 "language": ACTIVE_MODELS.get("language")
             }
         }
         
         try:
             # 使用传统单路检索
-            print("使用传统单路检索...")
-            vl_vector = self.embedder.embed_text(visual_text)
-            documents = self.chroma_store.search(visual_text, vl_vector)
-            print("visual_text:", visual_text)
+            print("=" * 60)
+            print("🔍 开始检索...")
+            print(f"visual_text 长度: {len(visual_text)}")
+            print(f"visual_text 前200字符: {visual_text[:200]}")
+            
+            # 跳过数据库状态检查，直接尝试检索（避免 count() 调用卡死）
+            print("跳过数据库状态检查，直接进行检索...")
+            
+            # 生成向量
+            try:
+                print("正在生成查询向量...")
+                vl_vector = self.embedder.embed_text(visual_text)
+                print(f"📐 向量维度: {len(vl_vector)}")
+            except Exception as e:
+                print(f"❌ 向量化失败: {e}")
+                import traceback
+                traceback.print_exc()
+                result["status"] = "error"
+                result["answer"] = f"检索失败: 向量化错误"
+                return result
+            
+            # 执行检索
+            try:
+                print("正在执行向量检索...")
+                documents = self.chroma_store.search(visual_text, vl_vector)
+                print(f"📄 检索到文档数量: {len(documents) if documents else 0}")
+                
+                if documents:
+                    print(f"第一个文档距离: {documents[0].get('distance', 'N/A')}")
+                    print(f"第一个文档标题: {documents[0]['metadata'].get('indicator_title', 'N/A')[:50]}")
+            except Exception as e:
+                print(f"❌ 检索失败: {e}")
+                import traceback
+                traceback.print_exc()
+                result["status"] = "error"
+                result["answer"] = f"检索失败: {str(e)}"
+                return result
+            
             print("visual_analysis_dict:", visual_analysis_dict)
-            print("documents数量:", len(documents) if documents else 0)
+            print("=" * 60)
                 
             if not documents:
                 print("未找到相关的知识库内容")
@@ -692,14 +758,23 @@ def main(rebuild_index=False):
     
     # 检查是否存在已生成的知识库快照，且不需要重建索引
     if not rebuild_index and os.path.exists(snapshot_path):
-        print(f"[1/2] 从现有快照加载知识库: {snapshot_path}")
+        print(f"[1/3] 从现有快照加载知识库: {snapshot_path}")
         try:
             with open(snapshot_path, "r", encoding="utf-8") as f:
                 embedded_chunks = json.load(f)
             print(f"已加载 {len(embedded_chunks)} 个向量化chunk")
             
-            print("[2/2] 存储到Chroma...")
+            print("[2/3] 清空现有ChromaDB（避免重复）...")
             chroma_store = ChromaStore()
+            try:
+                chroma_store.delete_index()
+                print("✅ 已清空现有数据")
+                # 重新初始化
+                chroma_store = ChromaStore()
+            except Exception as e:
+                print(f"⚠️  清空失败: {e}，将尝试直接添加")
+            
+            print("[3/3] 存储到Chroma...")
             success = chroma_store.add_documents(embedded_chunks)
             if success:
                 print("全部chunk已存入Chroma数据库！")
@@ -874,8 +949,9 @@ if __name__ == "__main__":
     if not query_only:
         main(rebuild_index=rebuild_index)
 
-    rag = RAGSystem()
-    print("\n知识库已构建完毕，可以开始问答。输入'quit'退出。")
+    # 如果是仅查询模式，需要加载知识库；如果刚构建完，则不需要重复加载
+    rag = RAGSystem(auto_load_kb=query_only)
+    print("\n知识库已就绪，可以开始问答。输入'quit'退出。")
     print("提示：你可以在问题中直接输入图片URL，系统会自动识别并处理。")
     print("单路文本检索功能已启用。")
     while True:

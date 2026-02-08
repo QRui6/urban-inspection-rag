@@ -16,9 +16,11 @@ def get_rag_system():
     """获取全局RAG系统实例（单例模式）"""
     global _rag_instance
     if _rag_instance is None:
-        print("初始化全局RAG系统实例...")
-        _rag_instance = RAGSystem()
-        print("✓ RAG系统初始化完成")
+        print("初始化全局RAG系统实例（Worker进程）...")
+        # ✅ Worker进程中不自动加载知识库，避免与主进程冲突
+        # 假设知识库已经在主进程或其他地方加载过
+        _rag_instance = RAGSystem(auto_load_kb=False)
+        print("✓ RAG系统初始化完成（跳过知识库加载）")
     return _rag_instance
 
 
@@ -51,22 +53,15 @@ def analyze_image_task(
         vl_prompt = PROMPT_CONFIG["vision_analysis"]["city_inspection"]
         vl_text, model_used = rag.analyze_image(img_input, vl_prompt, use_structured_output)
         
-        # 处理分析结果
-        if isinstance(vl_text, dict):
-            visual_analysis = json.dumps(vl_text, ensure_ascii=False)
-            visual_analysis = visual_analysis.replace("indicator_classification", "指标分类")
-            visual_analysis = visual_analysis.replace("specific_problem", "具体问题")
-            visual_analysis = visual_analysis.replace("detailed_description", "详细描述")
-        else:
-            visual_analysis = vl_text
-        
         elapsed_time = time.time() - start_time
         print(f"[Task {session_id}] 图片分析完成，耗时: {elapsed_time:.2f}秒")
         
+        # 返回原始的vl_text（保持dict格式，不转换）
+        # API层会负责格式化显示
         return {
             "status": "success",
             "session_id": session_id,
-            "visual_analysis": visual_analysis,
+            "visual_analysis": vl_text,  # ✅ 保存原始dict
             "models_used": {
                 "vision": model_used,
                 "language": None
@@ -89,7 +84,8 @@ def complete_answer_task(
     session_id: str,
     query: str,
     img_input: str,
-    visual_analysis: str
+    visual_analysis: str,
+    vision_model_used: str = None
 ) -> Dict[str, Any]:
     """
     后台异步执行完整答案生成任务
@@ -99,6 +95,7 @@ def complete_answer_task(
         query: 用户问题
         img_input: 图片输入
         visual_analysis: 视觉分析结果
+        vision_model_used: 视觉分析使用的模型名称（可选）
         
     Returns:
         完整答案字典
@@ -110,8 +107,8 @@ def complete_answer_task(
         # 获取全局RAG系统实例（避免重复加载模型）
         rag = get_rag_system()
         
-        # 生成完整答案
-        response = rag.complete_answer(query, img_input, visual_analysis)
+        # 生成完整答案，传递视觉模型名称
+        response = rag.complete_answer(query, img_input, visual_analysis, vision_model_used)
         
         elapsed_time = time.time() - start_time
         print(f"[Task {session_id}] 答案生成完成，耗时: {elapsed_time:.2f}秒")

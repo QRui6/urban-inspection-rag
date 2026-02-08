@@ -49,26 +49,80 @@ ARK_MODEL_ID = os.environ.get("ARK_MODEL_ID", "doubao-1-5-thinking-vision-pro-25
 
 # 多密钥配置（用于提升并发）
 # 可以添加多个火山引擎API密钥，系统会自动轮询使用
+# 注意：这些密钥可以用于不同的模型（thinking-vision-pro, lite等）
 ARK_API_KEYS = [
     {
-        "name": "火山引擎-主账号",
-        "key": "521ac7f7-2841-49c2-8401-eb6126155f4e",
+        "name": "火山引擎-Key1",
+        "key": "c284e630-ea60-41c6-8d5c-3af0b1452431",
         "base_url": "https://ark.cn-beijing.volces.com/api/v3",
         "model_id": "doubao-1-5-thinking-vision-pro-250428"
     },
-    # 添加更多密钥以提升并发能力
-    # {
-    #     "name": "火山引擎-子账号1",
-    #     "key": "your_second_api_key",
-    #     "base_url": "https://ark.cn-beijing.volces.com/api/v3",
-    #     "model_id": "doubao-1-5-thinking-vision-pro-250428"
-    # },
-    # {
-    #     "name": "火山引擎-子账号2",
-    #     "key": "your_third_api_key",
-    #     "base_url": "https://ark.cn-beijing.volces.com/api/v3",
-    #     "model_id": "doubao-1-5-thinking-vision-pro-250428"
-    # },
+    {
+        "name": "火山引擎-Key2",
+        "key": "08e6174f-4bbe-4f11-b4a1-96fdc52a1755",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "model_id": "doubao-1-5-thinking-vision-pro-250428"
+    },
+    {
+        "name": "火山引擎-Key3",
+        "key": "c1fd78ff-0fd6-487c-9855-53e3093425dd",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "model_id": "doubao-1-5-thinking-vision-pro-250428"
+    },
+    {
+        "name": "火山引擎-Key4",
+        "key": "8719eeac-ebd9-4ed2-ba75-19e2baf581e3",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "model_id": "doubao-1-5-thinking-vision-pro-250428"
+    },
+    {
+        "name": "火山引擎-Key5",
+        "key": "37cf331c-f5dd-4449-8b9b-961443c4a793",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "model_id": "doubao-1-5-thinking-vision-pro-250428"
+    },
+    {
+        "name": "火山引擎-Key6",
+        "key": "7014714c-4ee2-4e19-943f-817631036542",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "model_id": "doubao-1-5-thinking-vision-pro-250428"
+    },
+    {
+        "name": "火山引擎-Key7",
+        "key": "9516a11b-cada-4142-acb2-e669ca48326e",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "model_id": "doubao-1-5-thinking-vision-pro-250428"
+    },
+    {
+        "name": "火山引擎-Key8",
+        "key": "e38e46d5-8dbd-4d11-8b3c-71064942546f",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "model_id": "doubao-1-5-thinking-vision-pro-250428"
+    },
+    {
+        "name": "火山引擎-Key9",
+        "key": "afe0ba0e-893b-4c5d-903b-3f77d7a76c66",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "model_id": "doubao-1-5-thinking-vision-pro-250428"
+    },
+    {
+        "name": "火山引擎-Key10",
+        "key": "aa0dd581-c184-440c-bcbc-7aecfd863851",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "model_id": "doubao-1-5-thinking-vision-pro-250428"
+    },
+    {
+        "name": "火山引擎-Key11",
+        "key": "f3912f79-9a9f-4ae3-b56f-c2de99d799b6",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "model_id": "doubao-1-5-thinking-vision-pro-250428"
+    },
+    {
+        "name": "火山引擎-Key12",
+        "key": "33e1988c-9208-41c0-a265-bf7a8d6b0675",
+        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+        "model_id": "doubao-1-5-thinking-vision-pro-250428"
+    },
 ]
 
 # 每个API密钥的最大并发数
@@ -127,7 +181,14 @@ MODELS = {
             "api_key": ARK_API_KEY,
             "base_url": ARK_BASE_URL,
             "model_id": ARK_MODEL_ID,
-            "description": "火山引擎大语言模型"
+            "description": "火山引擎大语言模型（thinking-vision-pro）"
+        },
+        "volcengine-lite": {
+            "type": "openai",  # 火山引擎API兼容OpenAI格式
+            "api_key": ARK_API_KEY,
+            "base_url": ARK_BASE_URL,
+            "model_id": "doubao-1-5-lite-32k-250115",
+            "description": "火山引擎轻量版大语言模型（32k上下文，更快更便宜）"
         },
         "gemini": {
             "type": "google",
@@ -195,9 +256,10 @@ MODELS = {
 ACTIVE_MODELS = {
     # "vision": "gemini",
     # "vision": "qwen-vl",     # 视觉分析模型：可选 "qwen-vl", "gemini", "volcengine-vision"
-    "vision": "volcengine-vision", 
-    "language": "volcengine", # 语言生成模型
-    "embedding": "chinese-clip" # 向量嵌入模型 - 支持图像和文本的多模态模型
+    "vision": "volcengine-vision",  # 图片分析：使用 thinking-vision-pro（支持视觉）
+    "language": "volcengine-lite",  # 答案生成：使用 lite-32k（更快更便宜）
+    # "language": "volcengine",     # 备选：使用 thinking-vision-pro（更强但更慢）
+    "embedding": "chinese-clip"     # 向量嵌入模型 - 支持图像和文本的多模态模型
 }
 
 # 保持向后兼容的生成器配置

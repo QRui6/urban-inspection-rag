@@ -1,4 +1,5 @@
 """
+已弃用：请使用异步版本api_async.py
 RAG系统FastAPI服务
 提供REST API接口，包装RAG系统功能
 """
@@ -104,7 +105,7 @@ class CompleteAnswerResponse(BaseModel):
 
 
 class QueryRequest(BaseModel):
-    query: str
+    query: Optional[str] = None
     image_url: Optional[str] = None
     image_base64: Optional[str] = None
 
@@ -283,9 +284,68 @@ async def complete_answer(request: CompleteAnswerRequest):
         )
 
 
+@app.post('/api/analyze-and-answer', response_model=QueryResponse)
+async def analyze_and_answer(request: QueryRequest):
+    """一次性完整分析接口（推荐）
+    接收图片（query可选），一次性完成视觉分析和答案生成
+    
+    相比两步调用的优势：
+    1. 只需要一次API调用
+    2. 避免会话管理的复杂性
+    3. 前端实现更简单
+    4. 响应更快（无需等待两次）
+    
+    接收JSON格式的请求，包含图片URL或base64数据（query可选）
+    返回AI回答和视觉分析结果
+    """
+    try:
+        # 检查图片输入
+        if not request.image_url and not request.image_base64:
+            raise HTTPException(
+                status_code=400,
+                detail="image_url或image_base64至少提供一项"
+            )
+        
+        # 如果没有提供query，使用默认值
+        query_text = request.query if request.query else "请分析这张图片"
+        
+        # 处理图片输入 - 优先使用base64方式
+        if request.image_base64 and request.image_base64.startswith('data:image'):
+            # 使用base64数据调用RAG系统
+            print("使用base64图片数据进行问答")
+            response = rag.query(query_text, request.image_base64)
+        elif request.image_url:
+            # 使用URL方式调用RAG系统 - 用于终端测试
+            print(f"使用图片URL进行问答: {request.image_url}")
+            response = rag.query(query_text, request.image_url)
+        
+        # 构建API响应，包含状态、视觉分析结果和最终答案
+        return QueryResponse(
+            status=response.get("status", "success"),
+            timestamp=time.time(),
+            visual_analysis=response.get("visual_analysis"),
+            models_used=response.get("models_used"),
+            answer=response.get("answer")
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"处理请求时出错: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(
+            status_code=500,
+            detail=f"处理请求时出错: {str(e)}"
+        )
+
+
 @app.post('/api/query', response_model=QueryResponse)
 async def query(request: QueryRequest):
-    """问答接口(原始完整流程，保留以兼容旧版)
+    """问答接口（保留用于向后兼容）
+    
+    ⚠️ 建议使用 /api/analyze-and-answer 替代此接口
+    
     接收JSON格式的请求，包含问题和图片URL或base64数据
     返回AI回答，如果有图片输入，则同时返回视觉分析结果
     """
@@ -386,6 +446,57 @@ async def get_uploaded_file(filename: str):
     if not os.path.exists(file_path):
         raise HTTPException(status_code=404, detail="文件不存在")
     return FileResponse(file_path)
+
+
+# ==================== 简单测试接口 ====================
+class SimpleTestRequest(BaseModel):
+    user_id: str
+    sleep_seconds: int = 5
+
+
+class SimpleTestResponse(BaseModel):
+    user_id: str
+    start_time: float
+    end_time: float
+    elapsed: float
+    message: str
+
+
+@app.post('/api/test-simple')
+async def test_simple(request: SimpleTestRequest):
+    """
+    简单测试接口 - 用于诊断并发问题
+    
+    这个接口会sleep指定秒数，模拟耗时操作（如大模型调用）
+    通过同时发送多个请求，观察它们的执行情况：
+    
+    - 如果请求排队执行（总耗时 = sleep秒数 × 请求数）→ 同步阻塞
+    - 如果请求并发执行（总耗时 ≈ sleep秒数）→ 异步非阻塞
+    
+    测试方法：
+    1. 启动API: python api.py
+    2. 同时发送3个请求，每个sleep 5秒
+    3. 观察总耗时：
+       - 如果约15秒 → 说明是同步阻塞（问题在API架构）
+       - 如果约5秒 → 说明是异步非阻塞（问题可能在大模型限流）
+    """
+    start = time.time()
+    print(f"[测试接口] {request.user_id} 开始处理 - 开始时间: {start:.2f}")
+    
+    # 使用time.sleep模拟同步阻塞操作（如同步的大模型API调用）
+    time.sleep(request.sleep_seconds)
+    
+    end = time.time()
+    elapsed = end - start
+    print(f"[测试接口] {request.user_id} 处理完成 - 结束时间: {end:.2f}, 耗时: {elapsed:.2f}秒")
+    
+    return SimpleTestResponse(
+        user_id=request.user_id,
+        start_time=start,
+        end_time=end,
+        elapsed=elapsed,
+        message=f"处理完成"
+    )
 
 # 全局异常处理器
 @app.exception_handler(Exception)

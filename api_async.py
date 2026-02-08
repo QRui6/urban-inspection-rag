@@ -94,7 +94,7 @@ class CompleteAnswerResponse(BaseModel):
 
 
 class QueryRequest(BaseModel):
-    query: str
+    query: Optional[str] = None
     image_url: Optional[str] = None
     image_base64: Optional[str] = None
 
@@ -317,13 +317,154 @@ async def complete_answer(request: CompleteAnswerRequest):
         )
 
 
+@app.post('/api/analyze-and-answer', response_model=QueryResponse)
+async def analyze_and_answer(request: QueryRequest):
+    """
+    一次性完整分析接口（推荐）
+    接收图片（query可选），一次性完成视觉分析和答案生成
+    相比两步调用，优势：
+    1. 只需要一次API调用
+    2. 在同一个Worker中连续处理，避免排队
+    3. 前端实现更简单
+    
+    内部使用异步队列处理，但对前端表现为同步
+    """
+    try:
+        # 检查图片输入
+        if not request.image_url and not request.image_base64:
+            raise HTTPException(
+                status_code=400,
+                detail="image_url或image_base64至少提供一项"
+            )
+        
+        # 生成会话ID
+        session_id = str(time.time())
+        
+        # 选择图片输入源
+        img_input = request.image_base64 if request.image_base64 else request.image_url
+        
+        # 如果没有提供query，使用默认值
+        query_text = request.query if request.query else "请分析这张图片"
+        
+        # 步骤1: 图片分析
+        job1 = image_analysis_queue.enqueue(
+            analyze_image_task,
+            session_id=session_id,
+            query=query_text,
+            img_input=img_input,
+            use_structured_output=True,
+            job_timeout='10m',
+            result_ttl=3600
+        )
+        
+        # 等待图片分析完成（最多等待5分钟）
+        max_wait = 300
+        start_time = time.time()
+        
+        visual_analysis = None
+        while time.time() - start_time < max_wait:
+            job1.refresh()
+            
+            if job1.is_finished:
+                result1 = job1.result
+                
+                if result1.get("status") == "success":
+                    visual_analysis = result1.get("visual_analysis")
+                    models_used = result1.get("models_used", {})
+                    break
+                else:
+                    raise HTTPException(
+                        status_code=500,
+                        detail="图片分析失败"
+                    )
+            
+            elif job1.is_failed:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"图片分析任务失败: {str(job1.exc_info) if job1.exc_info else '未知错误'}"
+                )
+            
+            await asyncio.sleep(1)
+        
+        if not visual_analysis:
+            raise HTTPException(
+                status_code=504,
+                detail="图片分析超时"
+            )
+        
+        # 步骤2: 生成答案
+        job2 = answer_generation_queue.enqueue(
+            complete_answer_task,
+            session_id=session_id,
+            query=query_text,
+            img_input=img_input,
+            visual_analysis=visual_analysis,
+            vision_model_used=models_used.get("vision"),  # 传递视觉模型名称
+            job_timeout='10m',
+            result_ttl=3600
+        )
+        
+        # 等待答案生成完成（最多等待5分钟）
+        start_time = time.time()
+        
+        while time.time() - start_time < max_wait:
+            job2.refresh()
+            
+            if job2.is_finished:
+                result2 = job2.result
+                
+                # 处理visual_analysis格式
+                if isinstance(visual_analysis, dict):
+                    visual_analysis_str = json.dumps(visual_analysis, ensure_ascii=False)
+                    visual_analysis_str = visual_analysis_str.replace("indicator_classification", "指标分类")
+                    visual_analysis_str = visual_analysis_str.replace("specific_problem", "具体问题")
+                    visual_analysis_str = visual_analysis_str.replace("detailed_description", "详细描述")
+                else:
+                    visual_analysis_str = visual_analysis
+                
+                # 返回完整结果
+                return QueryResponse(
+                    status=result2.get("status", "success"),
+                    timestamp=time.time(),
+                    visual_analysis=visual_analysis_str,
+                    models_used=result2.get("models_used", models_used),
+                    answer=result2.get("answer", "")
+                )
+            
+            elif job2.is_failed:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"答案生成任务失败: {str(job2.exc_info) if job2.exc_info else '未知错误'}"
+                )
+            
+            await asyncio.sleep(1)
+        
+        raise HTTPException(
+            status_code=504,
+            detail="答案生成超时"
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"处理查询请求时出错: {str(e)}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(
+            status_code=500,
+            detail=f"处理查询请求时出错: {str(e)}"
+        )
+
+
 @app.post('/api/query', response_model=QueryResponse)
 async def query(request: QueryRequest):
     """
-    完整查询接口（与api.py完全兼容）
+    完整查询接口（与api.py完全兼容，保留用于向后兼容）
+    
+    ⚠️ 建议使用 /api/analyze-and-answer 替代此接口
+    
     接收问题和可选的图片，一次性完成分析和答案生成
     内部使用异步队列处理，但对前端表现为同步
-    注意：此接口会等待较长时间（约25秒），推荐使用两步调用方式
     """
     try:
         # 生成任务ID
@@ -447,6 +588,51 @@ async def get_uploaded_file(filename: str):
     if not os.path.exists(file_path):
         raise HTTPException(status_code=404, detail="文件不存在")
     return FileResponse(file_path)
+
+
+# ==================== 简单测试接口（异步版本）====================
+class SimpleTestRequest(BaseModel):
+    user_id: str
+    sleep_seconds: int = 5
+
+
+class SimpleTestResponse(BaseModel):
+    user_id: str
+    start_time: float
+    end_time: float
+    elapsed: float
+    message: str
+
+
+@app.post('/api/test-simple')
+async def test_simple(request: SimpleTestRequest):
+    """
+    简单测试接口 - 异步版本
+    
+    使用 asyncio.sleep() 而不是 time.sleep()
+    这样不会阻塞事件循环，可以真正并发处理多个请求
+    
+    对比测试：
+    1. api.py 的 /api/test-simple 使用 time.sleep() → 同步阻塞
+    2. api_async.py 的 /api/test-simple 使用 asyncio.sleep() → 异步非阻塞
+    """
+    start = time.time()
+    print(f"[异步测试接口] {request.user_id} 开始处理 - 开始时间: {start:.2f}")
+    
+    # 使用 asyncio.sleep 不会阻塞事件循环
+    await asyncio.sleep(request.sleep_seconds)
+    
+    end = time.time()
+    elapsed = end - start
+    print(f"[异步测试接口] {request.user_id} 处理完成 - 结束时间: {end:.2f}, 耗时: {elapsed:.2f}秒")
+    
+    return SimpleTestResponse(
+        user_id=request.user_id,
+        start_time=start,
+        end_time=end,
+        elapsed=elapsed,
+        message=f"异步处理完成"
+    )
 
 
 if __name__ == '__main__':

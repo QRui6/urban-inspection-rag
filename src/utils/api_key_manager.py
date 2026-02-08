@@ -38,6 +38,9 @@ class APIKeyManager:
             api_keys: API密钥列表，格式: [{"name": "key1", "key": "xxx"}, ...]
             max_concurrent_per_key: 每个密钥的最大并发数
         """
+        # 保持密钥的顺序列表（用于轮询）
+        self.key_names = [key_info["name"] for key_info in api_keys]
+        
         self.api_keys = {
             key_info["name"]: APIKeyStatus(
                 key=key_info["key"],
@@ -47,9 +50,12 @@ class APIKeyManager:
         }
         self.max_concurrent_per_key = max_concurrent_per_key
         self.lock = threading.Lock()
-        self.current_index = 0
         
-        print(f"✓ API密钥管理器初始化完成，共 {len(self.api_keys)} 个密钥")
+        # 🔧 修复：使用随机初始索引，避免多进程都从0开始
+        import random
+        self.current_index = random.randint(0, len(self.key_names) - 1)
+        
+        print(f"✓ API密钥管理器初始化完成，共 {len(self.api_keys)} 个密钥 (起始索引: {self.current_index})")
     
     def get_available_key(self, strategy: str = "round_robin") -> Optional[Tuple[str, str]]:
         """
@@ -85,9 +91,25 @@ class APIKeyManager:
                 import random
                 name, status = random.choice(available_keys)
             else:  # round_robin
-                # 轮询选择
-                self.current_index = (self.current_index + 1) % len(available_keys)
-                name, status = available_keys[self.current_index]
+                # 轮询选择 - 修复：基于全局密钥列表而不是可用密钥列表
+                # 从当前索引开始，找到下一个可用的密钥
+                available_names = {name for name, _ in available_keys}
+                attempts = 0
+                max_attempts = len(self.key_names)
+                
+                while attempts < max_attempts:
+                    self.current_index = (self.current_index + 1) % len(self.key_names)
+                    candidate_name = self.key_names[self.current_index]
+                    
+                    if candidate_name in available_names:
+                        name = candidate_name
+                        status = self.api_keys[name]
+                        break
+                    
+                    attempts += 1
+                else:
+                    # 如果循环完都没找到（理论上不应该发生，因为available_keys不为空）
+                    name, status = available_keys[0]
             
             # 更新状态
             status.active_requests += 1

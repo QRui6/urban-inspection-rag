@@ -1,5 +1,5 @@
 """
-RAG系统FastAPI启动脚本
+RAG系统FastAPI启动同步版本api脚本
 """
 import os
 import sys

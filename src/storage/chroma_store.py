@@ -2,6 +2,30 @@ import chromadb
 from chromadb.config import Settings
 from typing import List, Dict, Any, Optional
 import os
+import signal
+from contextlib import contextmanager
+from dotenv import load_dotenv
+
+# 加载环境变量
+load_dotenv()
+
+@contextmanager
+def timeout(seconds):
+    """超时上下文管理器"""
+    def timeout_handler(signum, frame):
+        raise TimeoutError(f"操作超时（{seconds}秒）")
+    
+    # 设置信号处理器
+    old_handler = signal.signal(signal.SIGALRM, timeout_handler)
+    signal.alarm(seconds)
+    
+    try:
+        yield
+    finally:
+        # 恢复原来的信号处理器
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old_handler)
+
 
 class ChromaStore:
     """
@@ -18,7 +42,38 @@ class ChromaStore:
         self.persist_directory = persist_directory or os.path.join(os.getcwd(), "chroma_db")
         self.collection_name = collection_name
         self.vector_dim = 3072
-        self.client = chromadb.Client(Settings(persist_directory=self.persist_directory))
+        
+        print(f"初始化ChromaDB客户端...")
+        print(f"  - 持久化目录: {self.persist_directory}")
+        print(f"  - 集合名称: {self.collection_name}")
+        
+        try:
+            # 检查是否使用 HTTP 模式（用于多进程环境）
+            chroma_host = os.getenv("CHROMA_HOST", None)
+            chroma_port = os.getenv("CHROMA_PORT", "8000")
+            
+            if chroma_host:
+                # 使用 HTTP 客户端模式（多进程安全）
+                print(f"  - 使用 HTTP 客户端模式")
+                print(f"  - 服务器地址: {chroma_host}:{chroma_port}")
+                self.client = chromadb.HttpClient(
+                    host=chroma_host,
+                    port=int(chroma_port)
+                )
+                self.is_http_mode = True
+            else:
+                # 使用本地持久化模式（单进程）
+                print(f"  - 使用本地持久化模式")
+                print(f"  - ⚠️ 警告: 多进程环境下可能出现锁定问题")
+                print(f"  - 建议: 设置 CHROMA_HOST 环境变量使用 HTTP 模式")
+                self.client = chromadb.PersistentClient(path=self.persist_directory)
+                self.is_http_mode = False
+            
+            print(f"  - ChromaDB客户端初始化成功")
+        except Exception as e:
+            print(f"  - ChromaDB客户端初始化失败: {e}")
+            raise
+        
         self.collection = self._get_or_create_collection()
 
     def _get_or_create_collection(self):
@@ -26,10 +81,23 @@ class ChromaStore:
         获取或创建Chroma集合（collection）
         :return: 集合对象
         """
-        if self.collection_name in [c.name for c in self.client.list_collections()]:
-            return self.client.get_collection(self.collection_name)
-        else:
-            return self.client.create_collection(self.collection_name)
+        try:
+            print(f"  - 检查集合是否存在...")
+            collections = self.client.list_collections()
+            collection_names = [c.name for c in collections]
+            print(f"  - 现有集合: {collection_names}")
+            
+            if self.collection_name in collection_names:
+                print(f"  - 获取现有集合: {self.collection_name}")
+                return self.client.get_collection(self.collection_name)
+            else:
+                print(f"  - 创建新集合: {self.collection_name}")
+                return self.client.create_collection(self.collection_name)
+        except Exception as e:
+            print(f"  - 获取或创建集合失败: {e}")
+            import traceback
+            traceback.print_exc()
+            raise
 
     def add_documents(self, documents: List[Dict[str, Any]]) -> bool:
         """
@@ -51,7 +119,9 @@ class ChromaStore:
                 print("警告: 没有有效的文档可以添加")
                 return True
 
-            ids = [str(i) for i in range(self.get_document_count(), self.get_document_count() + len(valid_documents))]
+            # 使用 UUID 生成唯一 ID，避免调用 get_document_count()
+            import uuid
+            ids = [str(uuid.uuid4()) for _ in range(len(valid_documents))]
             embeddings = [doc["embedding"] for doc in valid_documents]
             
             # 处理metadata，确保所有值都是Chroma支持的类型
@@ -127,7 +197,7 @@ class ChromaStore:
     #         print(f"Chroma搜索时出错: {str(e)}")
     #         return []
 
-    def search(self, query: str, query_vector: List[float], top_k: int = 5) -> List[Dict[str, Any]]:
+    def search(self, query: str, query_vector: List[float], top_k: int = 10) -> List[Dict[str, Any]]:
         """
         基于向量的相似度检索，优化指标内容检索
         :param query: 查询文本（未用，仅为接口兼容）
@@ -136,12 +206,29 @@ class ChromaStore:
         :return: 检索到的文档列表，每个包含content、embedding、metadata
         """
         try:
-            # 大幅增加检索候选数量，确保能检索到指标内容
-            candidate_count = max(top_k * 10, 200)  # 至少检索100个候选
-            results = self.collection.query(
-                query_embeddings=[query_vector],
-                n_results=candidate_count,
-            )
+            # 直接使用固定的候选数量，避免调用 count() 导致卡死
+            candidate_count = max(top_k * 10, 50)
+            print(f"  - 候选数量: {candidate_count}")
+            
+            print(f"  - 开始调用 collection.query...")
+            
+            # 添加超时保护
+            try:
+                with timeout(30):  # 30秒超时
+                    results = self.collection.query(
+                        query_embeddings=[query_vector],
+                        n_results=candidate_count,
+                    )
+            except TimeoutError:
+                print(f"  - ⚠️ collection.query 超时，尝试重新初始化...")
+                self._reinit_client()
+                # 重试一次
+                results = self.collection.query(
+                    query_embeddings=[query_vector],
+                    n_results=candidate_count,
+                )
+            
+            print(f"  - collection.query 完成，返回 {len(results['ids'][0])} 个结果")
             
             indicator_docs = []  # 指标文档
             general_docs = []    # 通用文档
@@ -235,7 +322,49 @@ class ChromaStore:
         :return: 文档数量
         """
         try:
-            return self.collection.count()
+            print("    - 调用 collection.count()...")
+            
+            # 添加超时保护（10秒）
+            try:
+                with timeout(10):
+                    count = self.collection.count()
+                    print(f"    - collection.count() 返回: {count}")
+                    return count
+            except TimeoutError as e:
+                print(f"    - collection.count() 超时: {e}")
+                # 超时后尝试重新初始化客户端
+                print("    - 尝试重新初始化ChromaDB客户端...")
+                self._reinit_client()
+                # 再试一次
+                count = self.collection.count()
+                print(f"    - 重试后 collection.count() 返回: {count}")
+                return count
+                
         except Exception as e:
             print(f"Chroma获取文档数量时出错: {str(e)}")
-            return 0 
+            import traceback
+            traceback.print_exc()
+            return 0
+    
+    def _reinit_client(self):
+        """重新初始化ChromaDB客户端"""
+        try:
+            print("    - 关闭旧客户端...")
+            
+            # 根据模式重新创建客户端
+            chroma_host = os.getenv("CHROMA_HOST", None)
+            chroma_port = os.getenv("CHROMA_PORT", "8000")
+            
+            if chroma_host:
+                self.client = chromadb.HttpClient(
+                    host=chroma_host,
+                    port=int(chroma_port)
+                )
+            else:
+                self.client = chromadb.PersistentClient(path=self.persist_directory)
+            
+            self.collection = self._get_or_create_collection()
+            print("    - ChromaDB客户端重新初始化成功")
+        except Exception as e:
+            print(f"    - 重新初始化失败: {e}")
+            raise 

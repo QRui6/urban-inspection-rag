@@ -217,7 +217,6 @@ class VisionAnalyzer:
                 try:
                     # 解析JSON结构化输出
                     result_data = json.loads(response)
-                    print(result_data)
                     return result_data
                 except Exception as e:
                     print(f"{model_name}结构化输出解析失败: {e}，返回原始内容")
@@ -293,7 +292,6 @@ class VisionAnalyzer:
                 try:
                     # 解析JSON结构化输出
                     result_data = json.loads(response.text)
-                    print(result_data)
                     return result_data
                 except Exception as e:
                     print(f"Google结构化输出解析失败: {e}，返回原始内容")
@@ -337,7 +335,6 @@ class VisionAnalyzer:
                 )
                 resp = completion.choices[0].message.parsed
                 result_data = json.loads(resp.model_dump_json(indent=2))
-                print(result_data)
                 return result_data
             except Exception as e:
                 print(f"火山引擎结构化视觉分析输出失败: {e}")
